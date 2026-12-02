@@ -43,21 +43,35 @@ import pandas as pd
 # -------------------------
 def parse_month_year(input_path: str) -> Optional[datetime]:
     """
-    Parse the report month/year from the "For the Month of : Jul-2026" row.
+    Parse the report month/year from the header rows (e.g. "For the Month of : Jul-2026")
+    or fallback to the filename.
     Returns a datetime set to the 1st of that month, or None if not found.
     """
     try:
-        raw = pd.read_excel(input_path, header=None, nrows=3)
+        raw = pd.read_excel(input_path, header=None, nrows=10)
         for i in range(len(raw)):
             for val in raw.iloc[i].tolist():
                 if pd.isna(val):
                     continue
                 text = str(val)
                 m = re.search(r'([A-Za-z]{3,9})[\s\-]+(\d{4})', text)
-                if m and "month" in text.lower():
-                    return datetime.strptime(f"{m.group(1)[:3]}-{m.group(2)}", "%b-%Y")
+                if m and ("month" in text.lower() or "period" in text.lower() or "attendance" in text.lower()):
+                    try:
+                        return datetime.strptime(f"{m.group(1)[:3]}-{m.group(2)}", "%b-%Y")
+                    except Exception:
+                        pass
     except Exception as e:
-        print(f"[parse_month_year] Error: {e}")
+        print(f"[parse_month_year] Error reading excel: {e}")
+
+    # Fallback to filename (e.g. "... Sep 2026.xls" or "... Sep-2026.xls")
+    try:
+        base = os.path.basename(input_path)
+        m = re.search(r'\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-_]+(\d{4})\b', base, re.IGNORECASE)
+        if m:
+            return datetime.strptime(f"{m.group(1)[:3].title()}-{m.group(2)}", "%b-%Y")
+    except Exception as e:
+        print(f"[parse_month_year] Error parsing filename: {e}")
+
     return None
 
 
@@ -115,29 +129,57 @@ def clean_daily_inout31(input_path: str, output_path: str, company: str = None, 
         raise ValueError("Could not determine report month from 'For the Month of : ...' row")
     print(f"[clean_daily_inout31] Report month: {month_start:%B %Y}")
 
-    df = pd.read_excel(input_path, header=2)
+    # Detect header row dynamically
+    header_row = 2
+    df = pd.read_excel(input_path, header=header_row)
     df.columns = [str(c).strip() for c in df.columns]
-    print(f"[clean_daily_inout31] Raw shape: {df.shape}")
+
+    if not any("entry pass" in c.lower() for c in df.columns):
+        for h in [0, 1, 3, 4, 5]:
+            try:
+                temp_df = pd.read_excel(input_path, header=h)
+                temp_cols = [str(c).strip() for c in temp_df.columns]
+                if any("entry pass" in c.lower() for c in temp_cols):
+                    df = temp_df
+                    df.columns = temp_cols
+                    header_row = h
+                    break
+            except Exception:
+                pass
+
+    print(f"[clean_daily_inout31] Header row: {header_row}, Raw shape: {df.shape}")
     print(f"[clean_daily_inout31] Columns: {df.columns.tolist()}")
 
-    required_cols = ["Entry Pass No", "Name of Workman", "Contractor name"]
-    missing = [c for c in required_cols if c not in df.columns]
-    if missing:
-        raise ValueError(f"Missing required columns in input: {missing}")
+    entry_pass_col = next((c for c in df.columns if "entry pass" in c.lower()), None)
+    workman_col = next((c for c in df.columns if "workman" in c.lower() or "employee name" in c.lower() or "workmen" in c.lower()), None)
+    contractor_col = next((c for c in df.columns if "contractor" in c.lower()), None)
 
-    day_cols = [c for c in df.columns if re.match(r'^\d{1,2}-[A-Za-z]{3}$', c)]
+    if not entry_pass_col:
+        raise ValueError(f"Could not find 'Entry Pass No' column in headers: {df.columns.tolist()[:15]}")
+
+    # Day columns: "01-Wed", "01-Sep", or "01", etc.
+    day_cols = []
+    for c in df.columns:
+        m = re.match(r'^\s*(\d{1,2})(?:[-_][A-Za-z]{3,4})?\s*$', str(c))
+        if m:
+            day_num = int(m.group(1))
+            if 1 <= day_num <= 31:
+                day_cols.append(c)
+
     if not day_cols:
-        raise ValueError("No day columns (e.g. '01-Wed') found in input")
+        raise ValueError("No day columns (e.g. '01-Wed' or '01') found in input")
 
     # Pre-compute date string for each day column, skipping days that don't
     # exist in this month (e.g. a "31-..." column in a 30-day month).
     date_for_col = {}
     for col in day_cols:
-        day_num = int(col.split("-")[0])
-        try:
-            date_for_col[col] = datetime(month_start.year, month_start.month, day_num).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
+        m = re.match(r'^\s*(\d{1,2})', str(col))
+        if m:
+            day_num = int(m.group(1))
+            try:
+                date_for_col[col] = datetime(month_start.year, month_start.month, day_num).strftime("%Y-%m-%d")
+            except ValueError:
+                continue
 
     print(f"[clean_daily_inout31] Found {len(date_for_col)} valid day columns")
 
@@ -145,19 +187,27 @@ def clean_daily_inout31(input_path: str, output_path: str, company: str = None, 
 
     for idx, row in df.iterrows():
         try:
-            entry_pass = row.get("Entry Pass No")
+            entry_pass = row.get(entry_pass_col)
             if pd.isna(entry_pass):
                 continue
 
             token = normalize_id(entry_pass)
-            workmen = str(row.get("Name of Workman", "")).strip() if pd.notna(row.get("Name of Workman")) else ""
-            contractor = str(row.get("Contractor name", "")).strip() if pd.notna(row.get("Contractor name")) else ""
+            if not token:
+                continue
+
+            workmen = str(row.get(workman_col, "")).strip() if workman_col and pd.notna(row.get(workman_col)) else ""
+            contractor = str(row.get(contractor_col, "")).strip() if contractor_col and pd.notna(row.get(contractor_col)) else ""
 
             try:
-                emp_code = frappe.db.get_value("Employee", {"attendance_device_id": token}, "name")
+                emp_code = (
+                    frappe.db.get_value("Employee", {"attendance_device_id": token}, "name")
+                    or frappe.db.get_value("Employee", {"attendance_device_id": str(entry_pass).strip()}, "name")
+                    or frappe.db.get_value("Employee", {"name": token}, "name")
+                    or (frappe.db.get_value("Employee", {"employee_name": workmen}, "name") if workmen else None)
+                    or ""
+                )
                 if not emp_code:
-                    emp_code = ""
-                    print(f"[clean_daily_inout31] Warning: No Employee found for Entry Pass No {token} - keeping blank")
+                    print(f"[clean_daily_inout31] Warning: No Employee found for Entry Pass No {token} / Name '{workmen}' - keeping blank")
             except Exception as e:
                 emp_code = ""
                 print(f"[clean_daily_inout31] Error looking up Entry Pass No {token}: {e} - keeping blank")

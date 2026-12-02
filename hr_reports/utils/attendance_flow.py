@@ -14,7 +14,8 @@ from hr_reports.utils.clean_format.clean_daily_inout2 import clean_daily_inout2
 from hr_reports.utils.clean_format.clean_daily_inout12 import clean_daily_inout12
 from hr_reports.utils.clean_format.clean_daily_inout29 import clean_daily_inout29
 from hr_reports.utils.clean_format.clean_daily_inout30 import clean_daily_inout30
-from hr_reports.utils.clean_format.clean_daily_inout7 import clean_daily_inout7
+# from hr_reports.utils.clean_format.clean_daily_inout7 import clean_daily_inout7
+from hr_reports.utils.clean_format.clean_daily_inout_jamshedpur_monthly import clean_daily_inout_jamshedpur_monthly
 from hr_reports.utils.clean_format.clean_daily_inout7_1 import clean_daily_inout7_1
 from hr_reports.utils.clean_format.clean_daily_inout7_2 import clean_daily_inout7_2
 from hr_reports.utils.clean_format.clean_daily_inout15 import clean_daily_inout15
@@ -22,10 +23,11 @@ from hr_reports.utils.clean_format.clean_daily_inout_matrix import clean_daily_i
 from hr_reports.utils.clean_format.clean_daily_inout_matrix_2 import clean_daily_inout_matrix_2
 from hr_reports.utils.clean_format.clean_daily_inout16 import clean_daily_inout16
 from hr_reports.utils.clean_format.clean_daily_inout17 import clean_daily_inout17
-from hr_reports.utils.clean_format.clean_daily_inout31 import clean_daily_inout31
 from hr_reports.utils.clean_format.clean_daily_inout18 import clean_daily_inout18
 from hr_reports.utils.clean_format.clean_daily_inout_pdf import clean_daily_inout_pdf
 from frappe.core.doctype.data_import.data_import import start_import
+from hr_reports.utils.clean_format.clean_daily_inout_monthly_flag import clean_daily_inout_monthly_flag
+from hr_reports.utils.clean_format.clean_daily_inout31 import clean_daily_inout31
 
 
 
@@ -395,7 +397,7 @@ def process_uploaded_file(doc, method):
             )
             append_log(doc, "Step 2: Used clean_daily_inout2 for Jharsuguda")
 
-        elif doc.branch in ["Bellari obp2","Bellari (JVML & STEEL)","JVML Bellari - VEIL","JSW Bellari"]:
+        elif doc.branch in ["Bellari obp2", "Bellari OBP2", "Bellari (JVML & STEEL)", "JVML Bellari - VEIL", "JSW Bellari"]:
             clean_daily_inout30(
                 input_path=local_path,
                 output_path=cleaned_path,
@@ -403,15 +405,6 @@ def process_uploaded_file(doc, method):
                 branch=doc.branch
             )
             append_log(doc, "Step 2: Used clean_daily_inout30 for Bellary")
-
-        elif doc.branch in ["KCL MUNDRA - VEIL"]:
-            clean_daily_inout31(
-                input_path=local_path,
-                output_path=cleaned_path,
-                company=doc.company,
-                branch=doc.branch
-            )
-            append_log(doc, "Step 2: Used clean_daily_inout31 for KCL Mundra monthly punch report format")
 
         elif doc.branch in ["PARADIP", "JSW Paradeep"]:
             clean_daily_inout29(
@@ -423,22 +416,22 @@ def process_uploaded_file(doc, method):
             append_log(doc, "Step 2: Used clean_daily_inout29 for PARADIP")
 
         elif doc.branch in ["Tata Kalinganagar", "Tata Steel Jamshedpur", "JAMSHEDPUR"]:
-            clean_daily_inout7(
+            clean_daily_inout_jamshedpur_monthly(
                 input_path=local_path,
                 output_path=cleaned_path,
                 company=doc.company,
                 branch=doc.branch
             )
-            append_log(doc, "Step 2: Used clean_daily_inout7 for Tata")
+            append_log(doc, "Step 2: Used clean_daily_inout_jamshedpur_monthly for Tata")
 
         elif doc.branch in ["Tata Angul"]:
-            clean_daily_inout7_1(
+            clean_daily_inout_monthly_flag(
                 input_path=local_path,
                 output_path=cleaned_path,
                 company=doc.company,
                 branch=doc.branch
             )
-            append_log(doc, "Step 2: Used clean_daily_inout7 for Tata Angul")
+            append_log(doc, "Step 2: Used clean_daily_inout_monthly_flag (merged monthly file with Date column) for Tata Angul")
 
         elif doc.branch in ["JSW Jharsuguda"]:
             clean_daily_inout12(
@@ -555,6 +548,15 @@ def process_uploaded_file(doc, method):
                 pdf_method="auto"
             )
             append_log(doc, "Step 2: Used clean_manhour_vertical for AMNS Surat ManHour Report (PDF)")
+
+        elif doc.branch and "mundra" in doc.branch.lower():
+            clean_daily_inout31(
+                input_path=local_path,
+                output_path=cleaned_path,
+                company=doc.company,
+                branch=doc.branch
+            )
+            append_log(doc, "Step 2: Used clean_daily_inout31 for KCL Mundra (KRONOS Muster Roll format)")
 
         else:
             clean_crystal_excel(
@@ -897,6 +899,7 @@ def after_insert_attendance(doc, method):
     """Automatically stamp Attendance with current Crystal Upload ref if available"""
     if frappe.flags.current_crystal_upload:
         frappe.logger().debug(f"[DEBUG] Stamping {doc.name} with {frappe.flags.current_crystal_upload}")
-        doc.db_set("custom_crystal_upload_ref", frappe.flags.current_crystal_upload, update_modified=False)
+        if frappe.db.has_column("Attendance", "custom_crystal_upload_ref"):
+            doc.db_set("custom_crystal_upload_ref", frappe.flags.current_crystal_upload, update_modified=False)
     else:
         frappe.logger().debug(f"[DEBUG] No crystal_upload_ref set for {doc.name}")

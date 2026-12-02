@@ -13,6 +13,9 @@ doc_events = {
     },
     "Attendance": {
         "after_insert": "hr_reports.utils.attendance_flow.after_insert_attendance"
+    },
+    "Manual Attendance Upload": {
+        "on_submit": "hr_reports.utils.hr_attendance_cleaning.process_manual_upload"
     }
 }
 

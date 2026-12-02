@@ -1,0 +1,108 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "creation": "2026-08-08 14:11:47.456574",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "branch",
+  "attendance_month",
+  "attendance_year",
+  "status",
+  "amended_from",
+  "column_break_kjuo",
+  "manual_attendance_file",
+  "cleaned_file",
+  "processing_log"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "branch",
+   "fieldtype": "Link",
+   "label": "Branch",
+   "options": "Branch"
+  },
+  {
+   "fieldname": "attendance_month",
+   "fieldtype": "Int",
+   "label": "Attendance Month"
+  },
+  {
+   "fieldname": "attendance_year",
+   "fieldtype": "Int",
+   "label": "Attendance Year"
+  },
+  {
+   "fieldname": "column_break_kjuo",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "manual_attendance_file",
+   "fieldtype": "Attach",
+   "label": "Manual Attendance File"
+  },
+  {
+   "fieldname": "cleaned_file",
+   "fieldtype": "Attach",
+   "label": "Cleaned File"
+  },
+  {
+   "fieldname": "processing_log",
+   "fieldtype": "Long Text",
+   "label": "Processing Log"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "\nPending\nCleaned\nError"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Manual Attendance Upload",
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-08-08 15:08:44.228961",
+ "modified_by": "Administrator",
+ "module": "hr_reports",
+ "name": "Manual Attendance Upload",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
