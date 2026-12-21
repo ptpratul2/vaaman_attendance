@@ -369,6 +369,194 @@ rest all mismatch (red).
 
 
 # ---------------------------------------------------------------------------
+# Status rules of the Attendance Mismatch report for HZL Debari O&M only.
+#
+# Final sheet code -> matches when ERP Attendance is
+#     H    -> Holiday, or blank on a Holiday List date
+#     P/H  -> Present on a Holiday List date
+#     TU   -> Present
+#     LWP  -> On Leave + Leave Without Pay
+#     OH   -> On Leave + Special Leave
+#     COFF -> On Leave + Compensatory Off
+#
+# Every On Leave attendance must also have a Leave Application.
+# All other codes follow the common rules of the report.
+# ---------------------------------------------------------------------------
+
+DEBARI_BRANCH = "HZL Debari O&M"
+
+# Codes shown and matched as a code the report already knows.
+DEBARI_CODE_ALIASES = {
+    "H": "PH",
+    "P/H": "PPH",
+    "COFF": "C-OFF",
+}
+
+DEBARI_LEAVE_TYPES = {
+    "LWP": "leave without pay",
+    "OH": "special leave",
+}
+
+DEBARI_PRESENT_CODES = ("TU", "GP")
+DEBARI_LEAVE_CODES = ("LWP", "OH")
+
+
+def _debari_text(value):
+    """Return a value as stripped text, with None and NaN as ''."""
+
+    if value is None or value != value:
+        return ""
+
+    return str(value).strip()
+
+
+def is_debari_om(branch):
+    return _debari_text(branch).lower() == DEBARI_BRANCH.lower()
+
+
+def get_debari_code(hr_status):
+    """Translate a Debari sheet code to the code used by the report."""
+
+    return DEBARI_CODE_ALIASES.get(_debari_text(hr_status).upper(), hr_status)
+
+
+def get_debari_match(
+    matched, hr_status, sys_status, sys_leave_type, leave_application
+):
+    """
+    Apply the Debari rules on top of the report's own result.
+
+    Returns (matched, leave_application_missing).
+    """
+
+    code = _debari_text(hr_status).upper()
+    status = _debari_text(sys_status).lower()
+    leave_type = _debari_text(sys_leave_type).lower()
+
+    if code == "PH" and status == "holiday":
+        matched = True
+
+    elif code == "TU":
+        matched = status == "present"
+
+    elif code in DEBARI_LEAVE_TYPES:
+        matched = status == "on leave" and leave_type == DEBARI_LEAVE_TYPES[code]
+
+    if matched and status == "on leave" and not _debari_text(leave_application):
+        return False, True
+
+    return matched, False
+
+
+def add_debari_totals(columns, data, hr_df):
+    """Add each employee's monthly OT and NS days from the cleaned file."""
+
+    for label, fieldname, source in (
+        ("Total OT", "total_ot", "Overtime"),
+        ("Total NS Days", "total_ns_days", "NS Days"),
+    ):
+
+        # Files cleaned before these columns existed do not have them.
+        if source not in hr_df.columns:
+            continue
+
+        totals = (
+            pd.to_numeric(hr_df[source], errors="coerce")
+            .groupby(hr_df["Employee"])
+            .sum()
+        )
+
+        columns.append({
+            "label": label,
+            "fieldname": fieldname,
+            "fieldtype": "Float",
+            "width": 115
+        })
+
+        for row in data:
+            row[fieldname] = float(totals.get(row["employee"], 0))
+
+
+def get_debari_erp_totals(employees, year, month):
+    """
+    Return the month's ERP totals as ({employee: OT}, {employee: NS days}).
+
+    OT      -> submitted OverTime Import rows
+    NS days -> Present attendances with Night Shift ticked
+    """
+
+    month_range = [
+        "between",
+        [
+            f"{year}-{month:02d}-01",
+            f"{year}-{month:02d}-{calendar.monthrange(year, month)[1]}",
+        ]
+    ]
+
+    # An import row may hold only the Attendance Device ID.
+    employee_by_device = {
+        row.attendance_device_id: row.name
+        for row in frappe.get_all(
+            "Employee",
+            filters={"name": ["in", employees]},
+            fields=["name", "attendance_device_id"],
+        )
+        if row.attendance_device_id
+    }
+
+    ot_totals = {}
+
+    for row in frappe.get_all(
+        "Overtime Import Item",
+        filters={
+            "parenttype": "OverTime Import",
+            "docstatus": 1,
+            "attendance_date": month_range,
+        },
+        fields=[
+            "employee",
+            "attendance_device_id_biometricrf_tag_id as device_id",
+            "over_time",
+        ],
+    ):
+        employee = row.employee or employee_by_device.get(row.device_id)
+        ot_totals[employee] = (
+            ot_totals.get(employee, 0) + (row.over_time or 0)
+        )
+
+    ns_totals = {}
+
+    for employee in frappe.get_all(
+        "Attendance",
+        filters={
+            "employee": ["in", employees],
+            "attendance_date": month_range,
+            "status": "Present",
+            "custom_night_shift": 1,
+            "docstatus": ["!=", 2],
+        },
+        pluck="employee",
+    ):
+        ns_totals[employee] = ns_totals.get(employee, 0) + 1
+
+    return ot_totals, ns_totals
+
+
+def add_debari_erp_totals(data, year, month):
+    """Add the ERP totals the JS compares with Total OT and Total NS Days."""
+
+    ot_totals, ns_totals = get_debari_erp_totals(
+        [row["employee"] for row in data],
+        int(year),
+        int(month)
+    )
+
+    for row in data:
+        row["erp_total_ot"] = round(ot_totals.get(row["employee"], 0), 2)
+        row["erp_total_ns_days"] = ns_totals.get(row["employee"], 0)
+
+
+# ---------------------------------------------------------------------------
 # Execute
 # ---------------------------------------------------------------------------
 
@@ -986,6 +1174,7 @@ def execute(filters=None):
         fields=[
             "employee",
             "attendance_date",
+            "leave_application",
             "status",
             "leave_type"
         ],
@@ -1365,6 +1554,9 @@ def execute(filters=None):
     # Build mismatch grid
     # ============================================================
 
+    # HZL Debari O&M has its own status rules (see get_debari_match)
+    is_debari = is_debari_om(upload_doc.branch)
+
     grid = {}
 
     for _, row in merged.iterrows():
@@ -1389,6 +1581,9 @@ def execute(filters=None):
             hr_status = row.get(
                 "Status"
             )
+
+        if is_debari:
+            hr_status = get_debari_code(hr_status)
 
         sys_status = row.get(
             "status"
@@ -1461,6 +1656,17 @@ def execute(filters=None):
             is_holiday_date,
             system_record_missing
         )
+
+        leave_application_missing = False
+
+        if is_debari:
+            matched, leave_application_missing = get_debari_match(
+                matched,
+                hr_status,
+                sys_status,
+                sys_leave_type,
+                row.get("leave_application")
+            )
 
         # ========================================================
         # DEBUG:
@@ -1736,6 +1942,9 @@ def execute(filters=None):
                     f"{short_status(sys_status)}"
                 )
 
+        if leave_application_missing:
+            cell_remark = f"{short_status(hr_status)}|L"
+
         # ========================================================
         # Day number
         # ========================================================
@@ -1992,6 +2201,15 @@ def execute(filters=None):
                 elif manual_short == "NF":
                     total_nf += 1
 
+                # ----------------------------------------------------
+                # 9. HZL Debari O&M codes
+                # ----------------------------------------------------
+                elif is_debari and manual_short in DEBARI_PRESENT_CODES:
+                    total_present += 1
+
+                elif is_debari and manual_short in DEBARI_LEAVE_CODES:
+                    total_leave += 1
+
 
 
 
@@ -2076,6 +2294,18 @@ def execute(filters=None):
             r.get("employee") or ""
         )
     )
+
+    if is_debari:
+
+        # Make room for remarks such as C-OFF|L-NOAPP
+        for column in columns:
+            if column["fieldname"].startswith("day_"):
+                column["width"] = 120
+
+        add_debari_totals(columns, data, hr_df)
+
+        if data:
+            add_debari_erp_totals(data, year, month)
 
     return (
         columns,

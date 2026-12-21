@@ -781,6 +781,46 @@ frappe.query_reports["Attendance Mismatch"] = {
         }
 
 
+
+        // ------------------------------------------------------------
+        // TOTAL OT / TOTAL NS DAYS (HZL Debari O&M)
+        //
+        // Final Sheet total = ERP total -> shown as usual
+        // Otherwise -> Final Sheet | ERP in red
+        // ------------------------------------------------------------
+        if (
+            column.fieldname === "total_ot" ||
+            column.fieldname === "total_ns_days"
+        ) {
+
+            const erp_total =
+                data && data["erp_" + column.fieldname];
+
+            const sheet_total =
+                (data && data[column.fieldname]) || 0;
+
+            if (
+                erp_total !== undefined &&
+                erp_total !== null &&
+                Math.abs(sheet_total - erp_total) > 0.01
+            ) {
+
+                value = `
+                    <span style="
+                        display:inline-block;
+                        padding:2px 8px;
+                        background:#fee2e2;
+                        color:#991b1b;
+                        font-weight:700;
+                        border-radius:4px;
+                    ">
+                        ${Number(sheet_total.toFixed(2))}|${Number(erp_total.toFixed(2))}
+                    </span>
+                `;
+            }
+        }
+
+
         return value;
     }
 };
