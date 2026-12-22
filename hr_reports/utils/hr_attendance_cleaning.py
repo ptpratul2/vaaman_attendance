@@ -1195,6 +1195,14 @@ def process_manual_upload(doc, method):
 
             clean_fn = clean_manual_attendance_lanjigarh
 
+        elif doc.branch == "HZL Debari O&M":
+
+            from hr_reports.utils.debari_om_attendance_cleaning import (
+                get_debari_om_cleaner,
+            )
+
+            clean_fn = get_debari_om_cleaner(doc)
+
         elif doc.branch in hzl_branches:
 
             clean_fn = clean_manual_attendance_hzl
