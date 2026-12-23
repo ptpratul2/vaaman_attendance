@@ -14,7 +14,7 @@ from hr_reports.utils.clean_format.clean_daily_inout2 import clean_daily_inout2
 from hr_reports.utils.clean_format.clean_daily_inout12 import clean_daily_inout12
 from hr_reports.utils.clean_format.clean_daily_inout29 import clean_daily_inout29
 from hr_reports.utils.clean_format.clean_daily_inout30 import clean_daily_inout30
-# from hr_reports.utils.clean_format.clean_daily_inout7 import clean_daily_inout7
+from hr_reports.utils.clean_format.clean_daily_inout7 import clean_daily_inout7
 from hr_reports.utils.clean_format.clean_daily_inout_jamshedpur_monthly import clean_daily_inout_jamshedpur_monthly
 from hr_reports.utils.clean_format.clean_daily_inout7_1 import clean_daily_inout7_1
 from hr_reports.utils.clean_format.clean_daily_inout7_2 import clean_daily_inout7_2
@@ -35,6 +35,28 @@ def append_log(doc, message):
     """Append log line to processing_log field with timestamp"""
     new_log = (doc.processing_log or "") + f"\n{frappe.utils.now()} - {message}"
     doc.db_set("processing_log", new_log, update_modified=False)
+
+
+def punch_file_has_date_column(file_path):
+    """Return True when the punch file already has a Date column.
+
+    Daily Tata punch reports do not include Date; merged monthly files do.
+    """
+    import pandas as pd
+
+    columns = []
+    try:
+        df = pd.read_excel(file_path, nrows=0, dtype=object)
+        columns = [str(c).strip() for c in df.columns]
+    except Exception:
+        try:
+            tables = pd.read_html(file_path)
+            if tables:
+                columns = [str(c).strip() for c in tables[0].columns]
+        except Exception:
+            return False
+
+    return "Date" in columns
 
 
 def get_import_status_summary(data_import_name):
@@ -416,22 +438,40 @@ def process_uploaded_file(doc, method):
             append_log(doc, "Step 2: Used clean_daily_inout29 for PARADIP")
 
         elif doc.branch in ["Tata Kalinganagar", "Tata Steel Jamshedpur", "JAMSHEDPUR"]:
-            clean_daily_inout_jamshedpur_monthly(
-                input_path=local_path,
-                output_path=cleaned_path,
-                company=doc.company,
-                branch=doc.branch
-            )
-            append_log(doc, "Step 2: Used clean_daily_inout_jamshedpur_monthly for Tata")
+            if punch_file_has_date_column(local_path):
+                clean_daily_inout_jamshedpur_monthly(
+                    input_path=local_path,
+                    output_path=cleaned_path,
+                    company=doc.company,
+                    branch=doc.branch
+                )
+                append_log(doc, "Step 2: Used clean_daily_inout_jamshedpur_monthly for Tata (Date column found)")
+            else:
+                clean_daily_inout7(
+                    input_path=local_path,
+                    output_path=cleaned_path,
+                    company=doc.company,
+                    branch=doc.branch
+                )
+                append_log(doc, "Step 2: Used clean_daily_inout7 for Tata (daily file, date from filename)")
 
         elif doc.branch in ["Tata Angul"]:
-            clean_daily_inout_monthly_flag(
-                input_path=local_path,
-                output_path=cleaned_path,
-                company=doc.company,
-                branch=doc.branch
-            )
-            append_log(doc, "Step 2: Used clean_daily_inout_monthly_flag (merged monthly file with Date column) for Tata Angul")
+            if punch_file_has_date_column(local_path):
+                clean_daily_inout_monthly_flag(
+                    input_path=local_path,
+                    output_path=cleaned_path,
+                    company=doc.company,
+                    branch=doc.branch
+                )
+                append_log(doc, "Step 2: Used clean_daily_inout_monthly_flag (merged monthly file with Date column) for Tata Angul")
+            else:
+                clean_daily_inout7_1(
+                    input_path=local_path,
+                    output_path=cleaned_path,
+                    company=doc.company,
+                    branch=doc.branch
+                )
+                append_log(doc, "Step 2: Used clean_daily_inout7_1 for Tata Angul (daily file, date from filename)")
 
         elif doc.branch in ["JSW Jharsuguda"]:
             clean_daily_inout12(
