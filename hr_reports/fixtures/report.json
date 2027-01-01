@@ -31,7 +31,7 @@
   "json": null,
   "letter_head": null,
   "modified": "2025-08-06 14:36:30.829237",
-  "module": "HR",
+  "module": "hr_reports",
   "mq_filters": [],
   "name": "Monthly Attendance Custom",
   "prepared_report": 0,
