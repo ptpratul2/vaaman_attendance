@@ -1077,6 +1077,124 @@ def clean_manual_attendance_amns(
 
 
 # ---------------------------------------------------------------------------
+# BOKARO
+# ---------------------------------------------------------------------------
+
+def clean_manual_attendance_bokaro(
+    input_path, output_path, year, month, company=None, branch=None, sheets=None
+):
+    import tempfile
+    import openpyxl
+
+    bokaro_sheets = sheets or ["Staff", "WORKER."]   # WORKER. mein dot hai
+
+    wb = openpyxl.load_workbook(input_path, data_only=True)
+
+    for sheet_name in bokaro_sheets:
+
+        if sheet_name not in wb.sheetnames:
+            continue
+
+        ws = wb[sheet_name]
+        headers = {}
+
+        for cell in ws[1]:
+
+            title = str(cell.value or "").strip()
+
+            # "8 DIWALI" -> 8, "15 CHHATH PUJA" -> 15
+            words = title.split()
+
+            if words and words[0].isdigit():
+                cell.value = int(words[0])
+
+            headers.setdefault(title.upper(), cell.column)
+
+        # --------------------------------------------------------
+        # GP NO and PAY CODE column detection
+        # --------------------------------------------------------
+
+        gp_column = headers.get("GP NO")
+        pay_code_column = headers.get("PAY CODE")
+
+        if not gp_column and not pay_code_column:
+            continue
+
+        # --------------------------------------------------------
+        # If GP NO column does not exist,
+        # create GP NO column
+        # --------------------------------------------------------
+
+        if not gp_column:
+
+            gp_column = ws.max_column + 1
+
+            ws.cell(
+                row=1,
+                column=gp_column
+            ).value = "GP NO"
+
+        # --------------------------------------------------------
+        # Employee ID matching
+        #
+        # GP NO available -> GP NO
+        # GP NO blank -> PAY CODE
+        # GP NO column missing -> PAY CODE
+        # --------------------------------------------------------
+
+        for row in range(2, ws.max_row + 1):
+
+            gp_cell = ws.cell(
+                row,
+                gp_column
+            )
+
+            gp_no = str(
+                gp_cell.value or ""
+            ).strip()
+
+            if gp_no:
+                # GP NO hai -> usi se match hoga
+                continue
+
+            if pay_code_column:
+
+                pay_code = ws.cell(
+                    row,
+                    pay_code_column
+                ).value
+
+                if pay_code is not None and str(pay_code).strip():
+
+                    # GP NO nahi hai -> PAY CODE se match hoga
+                    gp_cell.value = pay_code
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+
+        temp_path = os.path.join(
+            temp_dir,
+            "bokaro.xlsx"
+        )
+
+        wb.save(temp_path)
+        wb.close()
+
+        return _clean_manual_attendance_grid(
+            input_path=temp_path,
+            output_path=output_path,
+            year=year,
+            month=month,
+            company=company,
+            branch=branch,
+            sheets=bokaro_sheets,
+            id_column="GP NO",
+            name_column="NAME",
+            employee_name_fallback=True,
+        )
+
+
+
+# ---------------------------------------------------------------------------
 # Dispatcher
 # ---------------------------------------------------------------------------
 
@@ -1284,6 +1402,10 @@ def process_manual_upload(doc, method):
         elif doc.branch in ["AMNS Surat"]:
 
             clean_fn = clean_manual_attendance_amns
+
+        elif doc.branch == "Bokaro Alu Extrusion":
+
+            clean_fn = clean_manual_attendance_bokaro    
 
         else:
 
