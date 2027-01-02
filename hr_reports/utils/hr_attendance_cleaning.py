@@ -20,6 +20,7 @@ STATUS_MAP = {
     # PH and PPH are completely different
     "PH": "Public Holiday",
     "PPH": "Present on Public Holiday",
+    "PHP": "Present on Public Holiday",
 
     "OD": "On Duty",
     "CL": "Leave",
@@ -34,6 +35,7 @@ STATUS_MAP.update({
     "P": "Present",
     "COM": "Comp Off",
     "WOP": "Weekly Off Paid",
+    "W/OP": "Weekly Off Paid",
     "1/2P": "Half Day",
     "1/2 P": "Half Day",
     "L": "Leave",
@@ -95,28 +97,60 @@ def get_employee_by_gp_no(gp_no: str) -> str:
     return _employee_cache[gp_no]
 
 
+def extract_day_number(col) -> Optional[int]:
+    """Extract day of month (1-31) from a day column header."""
+
+    if col is None or (isinstance(col, float) and pd.isna(col)):
+        return None
+
+    if hasattr(col, "day") and not isinstance(col, str):
+        day_num = getattr(col, "day", None)
+        if isinstance(day_num, int) and 1 <= day_num <= 31:
+            return day_num
+
+    col_str = str(col).strip()
+    if not col_str:
+        return None
+
+    try:
+        day_num = int(float(col_str))
+        if 1 <= day_num <= 31:
+            return day_num
+    except (ValueError, TypeError):
+        pass
+
+    # ISO date/datetime headers (e.g. '2026-11-01' or '2026-11-01 00:00:00')
+    iso_match = re.match(
+        r'^\d{4}-(\d{1,2})-(\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$',
+        col_str,
+    )
+    if iso_match:
+        month_num = int(iso_match.group(1))
+        day_num = int(iso_match.group(2))
+        if 1 <= month_num <= 12 and 1 <= day_num <= 31:
+            return day_num
+
+    # DD-MM-YYYY or DD/MM/YYYY headers
+    dmy_match = re.match(r'^(\d{1,2})[-/](\d{1,2})[-/]\d{4}$', col_str)
+    if dmy_match:
+        day_num = int(dmy_match.group(1))
+        month_num = int(dmy_match.group(2))
+        if 1 <= month_num <= 12 and 1 <= day_num <= 31:
+            return day_num
+
+    m = re.match(r'^(\d{1,2})(?:[\s\-_/][A-Za-z0-9]{1,4})?$', col_str)
+    if m:
+        day_num = int(m.group(1))
+        if 1 <= day_num <= 31:
+            return day_num
+
+    return None
+
+
 def get_day_columns(df: pd.DataFrame) -> list:
     """Return columns representing days 1-31."""
 
-    day_cols = []
-
-    for col in df.columns:
-        col_str = str(col).strip()
-        try:
-            day_num = int(float(col_str))
-            if 1 <= day_num <= 31:
-                day_cols.append(col)
-                continue
-        except (ValueError, TypeError):
-            pass
-
-        m = re.match(r'^(\d{1,2})(?:[\s\-_/][A-Za-z0-9]{1,4})?$', col_str)
-        if m:
-            day_num = int(m.group(1))
-            if 1 <= day_num <= 31:
-                day_cols.append(col)
-
-    return day_cols
+    return [col for col in df.columns if extract_day_number(col) is not None]
 
 
 def build_date(year: int, month: int, day: int) -> Optional[str]:
@@ -165,7 +199,7 @@ def map_status(raw_code) -> Optional[str]:
     if code == "PH":
         return "Public Holiday"
 
-    if code == "PPH":
+    if code in ("PPH", "PHP"):
         return "Present on Public Holiday"
 
     return STATUS_MAP.get(code, code)
@@ -175,6 +209,39 @@ def map_status(raw_code) -> Optional[str]:
 # Generic engine
 # Tata Angul + DOLVI (+ future sites, same day-grid layout)
 # ---------------------------------------------------------------------------
+
+def _summarize_preview_headers(preview: pd.DataFrame, max_cols: int = 4) -> str:
+    """Return a concise description of the most likely header row in a sheet preview."""
+
+    best_row_idx = None
+    best_values = []
+    best_score = -1
+
+    for row_idx in range(len(preview)):
+        vals = [
+            str(v).strip()
+            for v in preview.iloc[row_idx].tolist()
+            if not pd.isna(v) and str(v).strip() != ""
+        ]
+        if not vals:
+            continue
+        # Score by unique multi-character text labels so header rows beat repeated flags ('ATT', 'P', 'WO')
+        unique_labels = {
+            v.upper()
+            for v in vals
+            if len(v) >= 2 and any(ch.isalpha() for ch in v)
+        }
+        score = len(unique_labels) * 10 + len(vals)
+        if score > best_score:
+            best_score = score
+            best_row_idx = row_idx
+            best_values = vals
+
+    if best_row_idx is None:
+        return "empty in first 10 rows"
+
+    return f"row {best_row_idx + 1}: {', '.join(best_values[:max_cols])}"
+
 
 def _clean_manual_attendance_grid(
     input_path: str,
@@ -264,6 +331,7 @@ def _clean_manual_attendance_grid(
     )
 
     records = []
+    sheet_diagnostics = []
 
     # ------------------------------------------------------------
     # Process sheets
@@ -330,11 +398,15 @@ def _clean_manual_attendance_grid(
 
         if header_row is None:
 
+            header_hint = _summarize_preview_headers(preview)
+            sheet_diagnostics.append(
+                f"- {sheet_name}: ID header missing ({header_hint})"
+            )
             print(
                 f"[hr_attendance_cleaning] "
                 f"Skipping sheet '{sheet_name}': "
                 f"could not find any ID header {id_candidates} "
-                f"in first 10 rows."
+                f"in first 10 rows ({header_hint})."
             )
 
             continue
@@ -369,6 +441,9 @@ def _clean_manual_attendance_grid(
 
         if not actual_id_col or actual_id_col not in df.columns:
 
+            sheet_diagnostics.append(
+                f"- {sheet_name}: '{actual_id_col}' column missing"
+            )
             print(
                 f"[hr_attendance_cleaning] "
                 f"Skipping sheet '{sheet_name}': "
@@ -385,6 +460,9 @@ def _clean_manual_attendance_grid(
 
         if not day_cols:
 
+            sheet_diagnostics.append(
+                f"- {sheet_name}: matched '{actual_id_col}' (row {header_row + 1}), no day columns (1-31)"
+            )
             print(
                 f"[hr_attendance_cleaning] "
                 f"Skipping sheet '{sheet_name}': "
@@ -401,6 +479,7 @@ def _clean_manual_attendance_grid(
         )
 
         row_count = 0
+        records_before_sheet = len(records)
 
         # --------------------------------------------------------
         # Employees
@@ -480,7 +559,7 @@ def _clean_manual_attendance_grid(
 
             # Check alternative ID fields in row if primary ID didn't match:
             if not emp_code:
-                for alt_field in ["Get Pass Number", "Gate Pass Number", "GP NO", "GP No", "CSLD CODE", "Employee", "Emp Code", "EmployeeNo"]:
+                for alt_field in ["Get Pass Number", "Gate Pass Number", "GP NO", "GP No", "CSLD CODE", "Employee", "Emp Code", "EMP ID", "Emp ID", "Employee ID", "EmployeeNo"]:
                     alt_val = str(row.get(alt_field, "")).strip()
                     if alt_val and alt_val != emp_id:
                         emp_code = get_employee_by_gp_no(alt_val)
@@ -529,13 +608,15 @@ def _clean_manual_attendance_grid(
                         raw_val
                     )
 
+                day_int = extract_day_number(day_col)
+
                 # ------------------------------------------------
                 # DEBUG FOR V40957 / 16 JULY
                 # ------------------------------------------------
 
                 if (
                     str(emp_id).strip() == "V40957"
-                    and int(day_col) == 16
+                    and day_int == 16
                 ):
 
                     frappe.log_error(
@@ -552,16 +633,7 @@ def _clean_manual_attendance_grid(
                         title="CLEANING DEBUG - V40957"
                     )
 
-                if status is None:
-                    continue
-
-                try:
-                    day_int = int(float(str(day_col).strip()))
-                except Exception:
-                    m = re.match(r'^(\d{1,2})', str(day_col).strip())
-                    day_int = int(m.group(1)) if m else None
-
-                if not day_int:
+                if status is None or not day_int:
                     continue
 
                 att_date = build_date(
@@ -587,6 +659,16 @@ def _clean_manual_attendance_grid(
                     "Company": company or "",
                     "Branch": branch or "",
                 })
+
+        sheet_added = len(records) - records_before_sheet
+        if sheet_added == 0:
+            sheet_diagnostics.append(
+                f"- {sheet_name}: 0 attendance rows parsed ({row_count} employees, {len(day_cols)} days)"
+            )
+        else:
+            sheet_diagnostics.append(
+                f"- {sheet_name}: parsed {sheet_added} records ({row_count} employees)"
+            )
 
         print(
             f"[hr_attendance_cleaning] "
@@ -617,10 +699,10 @@ def _clean_manual_attendance_grid(
     )
 
     if df_final.empty:
+        details = "\n".join(sheet_diagnostics) if sheet_diagnostics else "- Workbook contains no sheets."
         raise ValueError(
-            f"No attendance rows could be parsed "
-            f"using id_column='{id_column}'. "
-            "Please check the sheet structure and employee ID column."
+            f"No attendance rows parsed for '{branch or ''}' ({int(month):02d}/{int(year)}, expected ID: '{id_column}').\n"
+            f"{details}"
         )
 
     # ------------------------------------------------------------
@@ -814,6 +896,7 @@ def clean_manual_attendance_mundra(
         "HD": "Half Day",
         "WO": "Weekly Off",
         "WOP": "Weekly Off Paid",
+        "W/OP": "Weekly Off Paid",
         "R": "Weekly Off",
         "C-OFF": "Comp Off",
         "COFF": "Comp Off",
@@ -825,6 +908,7 @@ def clean_manual_attendance_mundra(
         "L": "Leave",
         "PH": "Public Holiday",
         "PPH": "Present on Public Holiday",
+        "PHP": "Present on Public Holiday",
         "OD": "On Duty",
         "SP": "Absent",
         "LHD": "Absent",
@@ -1093,14 +1177,52 @@ def append_log(doc, message):
     )
 
 
+def _record_manual_upload_error(doc_name: str, title: str, error_message: str, full_log: str):
+    """Persist Error Log and Draft document error status outside the rolled-back submit transaction."""
+
+    frappe.log_error(
+        title=title[:140],
+        message=full_log,
+        reference_doctype="Manual Attendance Upload",
+        reference_name=doc_name,
+    )
+
+    if doc_name and frappe.db.exists("Manual Attendance Upload", doc_name):
+        docstatus = frappe.db.get_value("Manual Attendance Upload", doc_name, "docstatus")
+        if docstatus == 0:
+            existing_log = frappe.db.get_value("Manual Attendance Upload", doc_name, "processing_log") or ""
+            new_log = existing_log + f"\n{frappe.utils.now()} - ERROR: {error_message}"
+            frappe.db.set_value(
+                "Manual Attendance Upload",
+                doc_name,
+                {"status": "Error", "processing_log": new_log},
+                update_modified=False,
+            )
+
+
 def process_manual_upload(doc, method):
     """Triggered on submit of Manual Attendance Upload."""
+
+    clean_fn = None
+    local_path = None
 
     try:
 
         if not doc.manual_attendance_file:
             frappe.throw(
                 "No file found in Manual Attendance File field."
+            )
+
+        if not doc.attendance_month or not doc.attendance_year:
+            frappe.throw(
+                "Attendance Month and Attendance Year are required before submitting."
+            )
+
+        month_int = int(doc.attendance_month)
+        year_int = int(doc.attendance_year)
+        if not (1 <= month_int <= 12):
+            frappe.throw(
+                f"Invalid Attendance Month: {doc.attendance_month}. Expected 1-12."
             )
 
         file_doc = frappe.get_doc(
@@ -1120,6 +1242,9 @@ def process_manual_upload(doc, method):
             "files",
             file_name
         )
+
+        if not os.path.exists(local_path):
+            raise FileNotFoundError(f"Uploaded file not found on disk: {local_path}")
 
         append_log(
             doc,
@@ -1293,8 +1418,8 @@ def process_manual_upload(doc, method):
         clean_fn(
             input_path=local_path,
             output_path=cleaned_path,
-            year=int(doc.attendance_year),
-            month=int(doc.attendance_month),
+            year=year_int,
+            month=month_int,
             company=doc.company,
             branch=doc.branch,
         )
@@ -1354,17 +1479,61 @@ def process_manual_upload(doc, method):
             "Ready for Attendance Mismatch report."
         )
 
+    except frappe.ValidationError:
+        raise
+
     except Exception as e:
 
-        doc.db_set(
-            "status",
-            "Error",
-            update_modified=False
+        traceback_str = frappe.get_traceback(with_context=True)
+        cleaner_name = clean_fn.__name__ if clean_fn else "not resolved"
+        summary_line = str(e).splitlines()[0] if str(e) else e.__class__.__name__
+        error_title = (
+            f"Manual Attendance Upload {doc.name} ({doc.branch or 'No Branch'}): {summary_line}"
+        )[:140]
+        full_error_log = (
+            f"Document: Manual Attendance Upload / {doc.name}\n"
+            f"Company: {doc.company or ''}\n"
+            f"Branch: {doc.branch or ''}\n"
+            f"Period: {doc.attendance_month}/{doc.attendance_year}\n"
+            f"File: {doc.manual_attendance_file or ''} ({local_path or 'unresolved'})\n"
+            f"Cleaner: {cleaner_name}\n\n"
+            f"Error Details:\n{str(e)}\n\n"
+            f"Traceback:\n{traceback_str}"
         )
 
-        append_log(
-            doc,
-            f"ERROR: {str(e)}"
-        )
+        try:
+            if not frappe.flags.in_test:
+                frappe.enqueue(
+                    "hr_reports.utils.hr_attendance_cleaning._record_manual_upload_error",
+                    queue="short",
+                    enqueue_after_commit=False,
+                    doc_name=doc.name,
+                    title=error_title,
+                    error_message=str(e),
+                    full_log=full_error_log,
+                )
+            else:
+                frappe.log_error(
+                    title=error_title,
+                    message=full_error_log,
+                    reference_doctype=doc.doctype,
+                    reference_name=doc.name,
+                    defer_insert=True,
+                )
+        except Exception:
+            frappe.log_error(
+                title=error_title,
+                message=full_error_log,
+                reference_doctype=doc.doctype,
+                reference_name=doc.name,
+                defer_insert=True,
+            )
 
-        raise
+        err_lines = str(e).splitlines()
+        if len(err_lines) > 6:
+            short_lines = err_lines[:6] + [f"(+{len(err_lines) - 6} more — see Error Log)"]
+        else:
+            short_lines = err_lines
+
+        user_msg = frappe.utils.escape_html("\n".join(short_lines)).replace("\n", "<br>")
+        frappe.throw(user_msg, title="Manual Attendance Upload Failed")

@@ -58,11 +58,13 @@ def is_equivalent(
 
         # Weekly Off
         "wo": "weekly off",
+        "w/o": "weekly off",
         "r": "weekly off",
         "weekly off": "weekly off",
 
         # Weekly Off Paid
         "wop": "weekly off paid",
+        "w/op": "weekly off paid",
         "weekly off paid": "weekly off paid",
 
         # Leave
@@ -169,6 +171,13 @@ def is_equivalent(
         ):
             return True
 
+        # WOP / W/OP / Weekly Off Paid -> Present
+        if (
+            hr in ("wop", "w/op", "weekly off paid")
+            and sys_ == "present"
+        ):
+            return True
+
         # CO / C-OFF -> On Leave + Compensatory Off
         if (
             hr in (
@@ -261,19 +270,22 @@ def is_match(
         )
 
     # -----------------------------------------------------------------------
-    # PPH = PRESENT ON PUBLIC HOLIDAY
+    # PPH / PHP = PRESENT ON PUBLIC HOLIDAY
+    # Check ERP Attendance first (Present = Match).
+    # If ERP Attendance is blank, return False so BUILD CELL checks
+    # Holiday List (|H if holiday, |NF otherwise).
     # -----------------------------------------------------------------------
 
     if hr in (
         "pph",
+        "php",
         "present on public holiday",
         "present on holiday"
     ):
-        return (
-            bool(is_holiday_date)
-            and not system_record_missing
-            and sys_ == "present"
-        )
+        if system_record_missing:
+            return False
+
+        return sys_ == "present"
 
     # -----------------------------------------------------------------------
     # GP = GATE PASS
@@ -1869,7 +1881,10 @@ def execute(filters=None):
                     else "PH"
                 )
                 if system_record_missing:
-                    cell_remark = f"{holiday_prefix}|H"
+                    if is_holiday_date:
+                        cell_remark = f"{holiday_prefix}|H"
+                    else:
+                        cell_remark = f"{holiday_prefix}|NF"
                 else:
                     cell_remark = (
                         f"{holiday_prefix}|"
@@ -1877,26 +1892,33 @@ def execute(filters=None):
                     )
 
             # ----------------------------------------------------
-            # PPH MISMATCH
+            # PPH / PHP MISMATCH
             # ----------------------------------------------------
 
             elif hr_norm in (
                 "pph",
+                "php",
                 "present on public holiday",
                 "present on holiday"
             ):
 
+                pph_prefix = (
+                    "PHP"
+                    if hr_norm == "php"
+                    else "PPH"
+                )
+
                 if system_record_missing:
 
                     if is_holiday_date:
-                        cell_remark = "PPH|H"
+                        cell_remark = f"{pph_prefix}|H"
                     else:
-                        cell_remark = "PPH|NF"
+                        cell_remark = f"{pph_prefix}|NF"
 
                 else:
 
                     cell_remark = (
-                        f"PPH|"
+                        f"{pph_prefix}|"
                         f"{short_status(sys_status)}"
                     )
 
@@ -2197,9 +2219,9 @@ def execute(filters=None):
                     total_absent += 1
     
                 # ----------------------------------------------------
-                # 2. TOTAL PRESENT (Manual mein P/OD/PPH tha par mismatch hua)
+                # 2. TOTAL PRESENT (Manual mein P/OD/PPH/PHP tha par mismatch hua)
                 # ----------------------------------------------------
-                elif manual_short in ("P", "PR", "PRESENT", "OD", "PPH"):
+                elif manual_short in ("P", "PR", "PRESENT", "OD", "PPH", "PHP"):
                     total_present += 1
     
                 # ----------------------------------------------------
@@ -2211,7 +2233,7 @@ def execute(filters=None):
                 # ----------------------------------------------------
                 # 4. TOTAL WEEKLY OFF
                 # ----------------------------------------------------
-                elif manual_short in ("WO", "WOP", "R", "WEEKLY OFF"):
+                elif manual_short in ("WO", "W/O", "WOP", "W/OP", "R", "WEEKLY OFF"):
                     total_weekly_off += 1
     
                 # ----------------------------------------------------
@@ -2390,7 +2412,9 @@ def short_status(status):
         "leave": "L",
         "work from home": "WFH",
         "weekly off": "WO",
+        "w/o": "WO",
         "weekly off paid": "WOP",
+        "w/op": "WOP",
 
         # Jamshedpur final-sheet codes
         "r": "R",
@@ -2410,6 +2434,7 @@ def short_status(status):
 
         # Present on Public Holiday
         "pph": "PPH",
+        "php": "PHP",
         "present on public holiday": "PPH",
         "present on holiday": "PPH",
 
